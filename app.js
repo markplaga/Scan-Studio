@@ -64,7 +64,7 @@ function tone(i){
 $('sound').onclick=()=>{enabled=!enabled;$('sound').classList.toggle('on',enabled);$('sound').setAttribute('aria-checked',enabled);$('cues').classList.toggle('muted',!enabled);for(let b of $('cues').children)b.disabled=!enabled}
 ;[...$('cues').children].forEach((b,i)=>b.onclick=()=>tone(i))
 function dialog(title,html){$('heading').textContent=title;$('body').innerHTML=html;$('modal').showModal()}
-$('guide').onclick=()=>dialog('Scan guide',`<ol><li>Place an opaque subject against a plain, contrasting backdrop and base. Keep the camera fixed and level, with even lighting.</li><li>Center the subject on its rotation axis. Fill most of the square with room on all sides. Keep your hands out of each shot.</li><li>Tap Begin scan. Hold for the low tone and shutter. At the rising double tone, turn clockwise by the displayed angle as viewed from above. Repeat for one full turn.</li><li>Drag the result to inspect it. Adjust opacity, then export. Scans are saved in this browser.</li></ol><p>Silhouettes approximate the outer shape. Photo shading helps reveal features, but recesses and obscured surfaces may be filled in.</p><small>Sample model courtesy of the Stanford 3D Scanning Repository.</small>`)
+$('guide').onclick=()=>dialog('Scan guide',`<ol><li>Select a camera and tap Start camera. Once access is allowed, use the menu in the preview to switch lenses before scanning.</li><li>Place an opaque subject against a plain, contrasting backdrop and base. Keep the camera fixed and level, with even lighting.</li><li>Center the subject on its rotation axis. Fill most of the square with room on all sides. Keep your hands out of each shot.</li><li>Tap Begin scan. Hold for the low tone and shutter. At the rising double tone, turn clockwise by the displayed angle as viewed from above. Repeat for one full turn.</li><li>Drag the result to inspect it. Adjust opacity, then export. Scans are saved in this browser.</li></ol><p>Silhouettes approximate the outer shape. Photo shading helps reveal features, but recesses and obscured surfaces may be filled in.</p><small>Sample model courtesy of the Stanford 3D Scanning Repository.</small>`)
 import {frame,build} from './reconstruct.js'
 const msg=$('msg'),cue=$('cue'),wait=t=>new Promise(r=>setTimeout(r,t))
 function dbCall(op,arg){return new Promise((resolve,reject)=>{
@@ -88,23 +88,67 @@ async function processFrames(frames){
 let session=0
 function stop(){
  session++;video.srcObject?.getTracks().forEach(t=>t.stop());video.srcObject=null
- video.hidden=cue.hidden=$('capture').hidden=true;$('preview').hidden=$('begin').hidden=false;lock(false)
+ $('liveBox').hidden=video.hidden=cue.hidden=$('capture').hidden=true;$('preview').hidden=$('begin').hidden=false;lock(false)
 }
 $('cancel').onclick=stop
 window.addEventListener('pagehide',stop)
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&!video.hidden){stop();msg.textContent='Camera stopped when the page was hidden.'}})
-$('start').onclick=async()=>{
+const picker=$('camera'), livePicker=$('liveCamera')
+const media=navigator.mediaDevices
+let selection='environment', enumeration=0
+function selectCamera(value){
+ selection=value
+ for(const el of [picker,livePicker])el.value=value
+}
+async function refreshCameras(){
+ const request=++enumeration
+ let devices=[]
+ try{devices=(await media.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId&&d.label)}catch{}
+ if(request!==enumeration)return
+ const settings=video.srcObject?.getVideoTracks()[0]?.getSettings()||{}
+ const options=[['environment','Rear camera'],['user','Front camera'],...devices.map(d=>['id:'+d.deviceId,d.label])]
+ for(const el of [picker,livePicker]){
+ el.replaceChildren(...options.map(([value,label])=>new Option(label,value)))
+ }
+ const active=devices.find(d=>d.deviceId===settings.deviceId)
+ selectCamera(active?'id:'+active.deviceId:settings.facingMode==='user'?'user':options.some(([v])=>v===selection)?selection:'environment')
+}
+picker.onchange=()=>selectCamera(picker.value)
+livePicker.onchange=()=>{selectCamera(livePicker.value);openCamera()}
+media?.addEventListener?.('devicechange',refreshCameras)
+refreshCameras()
+async function openCamera(){
+ const token=++session,choice=selection
  msg.textContent='';lock(true)
+ $('begin').disabled=livePicker.disabled=true
+ $('liveBox').hidden=false
+ video.srcObject?.getTracks().forEach(t=>t.stop());video.srcObject=null
+ cue.textContent='Opening camera…'
  try{
  if(enabled)unlock()
- video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1440}},audio:false})
- video.hidden=cue.hidden=$('capture').hidden=false;$('preview').hidden=true;await video.play()
- cue.textContent='Center subject · Plain backdrop · Camera fixed';stage.scrollIntoView({block:'center'})
- }catch{stop();msg.textContent='Camera unavailable. Open in Safari or Chrome, allow camera access, or import photos.'}
+ const target=choice.startsWith('id:')?{deviceId:{exact:choice.slice(3)}}:{facingMode:{ideal:choice}}
+ const stream=await media.getUserMedia({video:{...target,width:{ideal:1440}},audio:false})
+ if(token!==session||document.hidden){stream.getTracks().forEach(t=>t.stop());if(token===session)stop();return}
+ video.srcObject=stream
+ video.hidden=cue.hidden=$('capture').hidden=false;$('preview').hidden=true
+ await video.play()
+ if(token!==session)return
+ await refreshCameras()
+ if(token!==session)return
+ const facing=stream.getVideoTracks()[0].getSettings().facingMode
+ cue.textContent=(target.facingMode&&facing&&choice!==facing?'Selected side unavailable. Using available camera. ':'')+'Center subject · Keep camera fixed'
+ $('begin').disabled=livePicker.disabled=false
+ stage.scrollIntoView({block:'center'})
+ }catch(err){
+ if(token!==session)return
+ stop();refreshCameras()
+ msg.textContent=err.name==='NotAllowedError'?'Allow camera access in your browser, then try again.':'Could not open this camera. Choose another camera or import photos.'
+ }
 }
+$('start').onclick=openCamera
 $('begin').onclick=async()=>{
  if(enabled)unlock()
- let token=++session,frames=[];$('begin').hidden=true
+ let token=++session,frames=[];$('liveBox').hidden=$('begin').hidden=true
  try{for(let i=0;i<count;i++){
  if(i){cue.textContent='Rotate clockwise '+360/count+'° · '+(i+1)+' / '+count;tone(0);await wait(seconds*1000);if(token!==session)return}
  cue.textContent='Hold still · '+(i+1)+' / '+count;tone(1);await wait(1450);if(token!==session)return
